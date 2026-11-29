@@ -14,7 +14,7 @@ const { TypeRegistry } = require('../../lib/type-registry');
 const URL = process.env.ROSBRIDGE_URL || 'ws://localhost:9090';
 const STARTUP_TIMEOUT = Number(process.env.ROSBRIDGE_STARTUP_TIMEOUT || 120) * 1000;
 
-const ALL = ['connection', 'subscribe', 'publish', 'service', 'action', 'action-server', 'browse', 'param', 'tf']
+const ALL = ['connection', 'subscribe', 'publish', 'service', 'action', 'action-server', 'browse', 'param', 'tf', 'lifecycle', 'diagnostics']
     .map((n) => require(`../../nodes/ros2-${n}.js`));
 
 helper.init(require.resolve('node-red'));
@@ -498,6 +498,124 @@ describe(`turtlesim through rosbridge at ${URL}`, function () {
             act.receive({ cancel: true });
             await until(() => results.length > 0, 10000, 'the canceled result');
             assert.strictEqual(results[0].ros.status, 'canceled');
+        });
+    });
+
+    describe('lifecycle', function () {
+        let managed; // name of the demo's managed node (lifecycle_talker)
+
+        before(async function () {
+            this.timeout(STARTUP_TIMEOUT + 5000);
+            const registry = new TypeRegistry(probe, { ttl: 0 });
+            await until(async () => {
+                const services = await registry.listServices().catch(() => []);
+                const hit = services.find((s) => s.name.endsWith('/change_state') && /lifecycle_msgs\/srv\/ChangeState$/.test(s.type));
+                managed = hit && hit.name.slice(0, -'/change_state'.length);
+                return !!managed;
+            }, STARTUP_TIMEOUT, 'a lifecycle node (ros2 run lifecycle lifecycle_talker)');
+        });
+
+        it('starts a managed node up, watches it and resets it', async function () {
+            this.timeout(60000);
+            await helper.load(ALL, [
+                CONN,
+                { id: 'lc', type: 'ros2-lifecycle', connection: 'c1', node: managed, operation: 'get', watch: true, interval: 0, wires: [['out'], ['changes']] },
+                { id: 'out', type: 'helper' },
+                { id: 'changes', type: 'helper' }
+            ]);
+            const changes = collect(helper.getNode('changes'));
+            const lc = helper.getNode('lc');
+            const errors = calls(lc, 'error');
+            const run = async (operation) => {
+                const out = nextInput(helper.getNode('out'), 20000);
+                lc.receive({ operation });
+                return out;
+            };
+            await until(() => changes.length > 0, 10000, 'the state found at the start');
+            assert.strictEqual(changes[0].ros.previous, null);
+
+            let msg = await run('reset'); // wherever an earlier run left it
+            assert.strictEqual(msg.payload, 'unconfigured');
+            await until(() => changes[changes.length - 1].payload === 'unconfigured', 10000, 'unconfigured');
+            const seen = changes.length;
+
+            msg = await run('startup');
+            assert.strictEqual(msg.payload, 'active');
+            assert.deepStrictEqual(msg.ros.transitions, ['configure', 'activate']);
+            assert.deepStrictEqual(msg.ros.state, { id: 3, label: 'active' });
+            // the node itself announces both steps, in order
+            await until(() => changes.length >= seen + 2, 10000, 'both transition events');
+            assert.deepStrictEqual(changes.slice(seen).map((m) => [m.payload, m.ros.source]), [['inactive', 'event'], ['active', 'event']]);
+            assert.ok(lc.status.calledWithMatch({ fill: 'green', shape: 'dot', text: 'active' }));
+
+            msg = await run('transitions');
+            assert.ok(msg.payload.some((t) => t.label === 'deactivate' && t.to === 'inactive'));
+
+            lc.receive({ operation: 'configure' });
+            await until(() => errors.length > 0, 10000, 'the refusal');
+            assert.match(String(errors[0]), /is active — cannot configure \(possible now: .*deactivate/);
+
+            msg = await run('reset');
+            assert.strictEqual(msg.payload, 'unconfigured');
+            assert.deepStrictEqual(msg.ros.transitions, ['deactivate', 'cleanup']);
+        });
+
+        it('lists managed nodes for the editor and explains the others', async function () {
+            this.timeout(30000);
+            await load([
+                { id: 'lc', type: 'ros2-lifecycle', connection: 'c1', node: '/turtlesim', operation: 'get', wires: [['out']] },
+                { id: 'out', type: 'helper' }
+            ]);
+            const res = await helper.request().get('/ros2-suite/c1/lifecycle').expect(200);
+            assert.ok(res.body.includes(managed));
+            assert.ok(!res.body.includes('/turtlesim'));
+            const lc = helper.getNode('lc');
+            const errors = calls(lc, 'error');
+            lc.receive({});
+            await until(() => errors.length > 0, 20000, 'the error');
+            assert.match(String(errors[0]), /\/turtlesim is running, but it is not a lifecycle \(managed\) node/);
+        });
+    });
+
+    describe('diagnostics', function () {
+        it('reads diagnostics published through ROS: levels, values, changes', async function () {
+            this.timeout(40000);
+            await load([
+                { id: 'pub', type: 'ros2-publish', connection: 'c1', topic: '/diagnostics', rosType: 'diagnostic_msgs/msg/DiagnosticArray', validation: 'strict', stamp: 'system', wires: [[]] },
+                { id: 'diag', type: 'ros2-diagnostics', connection: 'c1', filter: 'nodered_it', staleAfter: 0, wires: [['out'], ['sum']] },
+                { id: 'out', type: 'helper' },
+                { id: 'sum', type: 'helper' }
+            ]);
+            const components = collect(helper.getNode('out'));
+            const summaries = collect(helper.getNode('sum'));
+            const pub = helper.getNode('pub');
+            pub.on('call:error', () => {});
+            const report = (level, message) => pub.receive({
+                payload: {
+                    status: [
+                        { level, name: 'nodered_it: motor', message, hardware_id: 'm1', values: [{ key: 'temperature', value: '41.5' }] },
+                        { level: 0, name: 'somebody else', message: '', hardware_id: '', values: [] }
+                    ]
+                }
+            });
+            // publisher and subscriber have to match first; repeat until a report makes it
+            await until(() => {
+                report(1, 'warm');
+                return components.length > 0;
+            }, 20000, 'a diagnostics report');
+            assert.deepStrictEqual(components[0].payload, {
+                name: 'nodered_it: motor', level: 'warn', message: 'warm', hardwareId: 'm1', values: { temperature: '41.5' }, previous: null
+            });
+            assert.strictEqual(summaries[0].payload.total, 1);
+
+            await until(() => {
+                report(2, 'overheated');
+                return components.some((m) => m.payload.level === 'error');
+            }, 20000, 'the change to error');
+            const error = components.find((m) => m.payload.level === 'error');
+            assert.strictEqual(error.payload.previous, 'warn');
+            assert.strictEqual(components.length, 2, 'repeats of the same level are not sent');
+            assert.ok(helper.getNode('diag').status.calledWithMatch({ fill: 'red', text: '0 ok · 1 error' }));
         });
     });
 

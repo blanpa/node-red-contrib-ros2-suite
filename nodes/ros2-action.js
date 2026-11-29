@@ -26,6 +26,7 @@ module.exports = function (RED) {
 
         const stamp = makeStamper(node, conn, config.stamp);
         const goals = new Map(); // goalId -> {action, handle, done, cancelRequested}
+        let preparing = 0;       // goals between the input message and sendGoal (type lookup, stamping, validation)
         const warnedGuess = new Set();
         let warnedCancel = false;
         let lastOutcome = null;
@@ -37,6 +38,7 @@ module.exports = function (RED) {
 
         function showIdle() {
             if (goals.size) setStatus('busy', `${goals.size} goal${goals.size > 1 ? 's' : ''} running`);
+            else if (preparing) setStatus('busy', 'sending goal…');
             else if (lastOutcome) setStatus(lastOutcome === 'succeeded' ? 'ok' : 'warn', `idle · last: ${lastOutcome}`);
             else setStatus('idle', configAction ? `ready · ${configAction}` : 'ready');
         }
@@ -95,7 +97,15 @@ module.exports = function (RED) {
                 return;
             }
             const action = pick(msg.action, configAction, allowOverride);
+            // a goal counts as running from here on, not only once it is sent: a second
+            // message that arrives while this one waits for rosapi must see it
+            let reserved = false;
+            const unreserve = () => {
+                if (reserved) preparing--;
+                reserved = false;
+            };
             const fail = (err, goalId = null) => {
+                unreserve();
                 const status = RED.util.cloneMessage(msg);
                 status.payload = statusEvent('failed', goalId, action || null, { error: err.message });
                 send([null, null, status]);
@@ -104,10 +114,12 @@ module.exports = function (RED) {
             };
             try {
                 if (!action) throw new Error('no action — set it on the node or pass msg.action');
-                if (!concurrent && goals.size) {
+                if (!concurrent && (goals.size || preparing)) {
                     throw new Error(`a goal is already running on ${action} — send msg.cancel = true first, or enable "concurrent goals"`);
                 }
                 if (!conn.client.connected) throw new Error(`not connected to rosbridge at ${conn.url} — goal not sent`);
+                preparing++;
+                reserved = true;
                 const type = await resolveType(action, msg);
                 let goal = msg.payload === undefined || msg.payload === null || msg.payload === '' ? {} : encodeBuffers(msg.payload);
                 goal = await stamp(type, 'goal', goal);
@@ -170,6 +182,7 @@ module.exports = function (RED) {
                 });
                 goalId = handle.goalId;
                 goals.set(goalId, { action, handle, done });
+                unreserve();
                 showIdle();
                 out(2, statusEvent('sent', goalId, action), {});
             } catch (err) {

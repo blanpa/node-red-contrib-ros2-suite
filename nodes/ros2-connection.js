@@ -1,9 +1,11 @@
 'use strict';
 
 const { RosbridgeClient } = require('../lib/rosbridge-client');
-const { TypeRegistry } = require('../lib/type-registry');
+const { TypeRegistry, sameType } = require('../lib/type-registry');
 const { listParameters, normalizeNode } = require('../lib/params');
 const { TfBuffer } = require('../lib/tf');
+const { CHANGE_STATE_TYPE } = require('../lib/lifecycle');
+const { TYPE: DIAGNOSTICS_TYPE } = require('../lib/diagnostics');
 
 const KINDS = new Set(['msg', 'request', 'response', 'goal', 'result', 'feedback']);
 const PROBE_IDLE = 60000;
@@ -29,8 +31,27 @@ function verifyTls(config) {
     return !(config.verifyTls === false || config.verifyTls === 'false');
 }
 
+/**
+ * TLS options for the WebSocket: from the chosen tls-config node (CA, client
+ * certificate and key, server name, verification), else only the tick box.
+ * Throws when a TLS configuration is chosen but cannot be used.
+ */
+function tlsOptions(RED, config) {
+    const id = typeof config.tlsConfig === 'string' ? config.tlsConfig.trim() : '';
+    if (!id || id === '_ADD_') return { rejectUnauthorized: verifyTls(config) };
+    const tlsNode = RED.nodes.getNode(id);
+    if (!tlsNode || typeof tlsNode.addTLSOptions !== 'function') {
+        throw new Error('the TLS configuration of this connection is not deployed — deploy it, or pick another one');
+    }
+    if (tlsNode.valid === false) {
+        throw new Error('the TLS configuration of this connection is invalid — a certificate needs its key, and the files must be readable');
+    }
+    return tlsNode.addTLSOptions({});
+}
+
 function ensureConnected(client, timeout = 4000) {
     if (client.connected) return Promise.resolve();
+    if (client.configError) return Promise.reject(client.configError);
     if (!client._wanted) client.connect();
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
@@ -56,14 +77,29 @@ module.exports = function (RED) {
         node.url = buildUrl(config);
         node.serviceTimeout = positive(config.serviceTimeout, 10) * 1000;
 
+        // A TLS configuration that cannot be used must not fall back to a
+        // connection without it: the nodes show the reason and nothing connects.
+        let wsOptions = {};
+        let configError = null;
+        try {
+            wsOptions = tlsOptions(RED, config);
+        } catch (err) {
+            configError = err;
+            node.error(err.message);
+        }
+        if (config.tlsConfig && !configError && !/^wss:/i.test(node.url)) {
+            node.warn(`a TLS configuration is selected, but ${node.url} is not a wss:// URL — it is not used`);
+        }
+
         node.client = new RosbridgeClient({
             url: node.url,
             token: node.credentials && node.credentials.token,
             reconnectMin: positive(config.reconnectMin, 1) * 1000,
             reconnectMax: positive(config.reconnectMax, 30) * 1000,
             serviceTimeout: node.serviceTimeout,
-            wsOptions: { rejectUnauthorized: verifyTls(config) }
+            wsOptions
         });
+        if (configError) node.client.configError = node.client.lastError = configError;
         node.registry = new TypeRegistry(node.client);
         node.users = new Set();
 
@@ -104,7 +140,7 @@ module.exports = function (RED) {
             node.users.add(user.id);
             clearTimeout(idleTimer);
             idleTimer = null;
-            if (!node.client._wanted) node.client.connect();
+            if (!node.client._wanted && !configError) node.client.connect();
         };
         node.deregister = (user) => {
             node.users.delete(user.id);
@@ -192,6 +228,13 @@ module.exports = function (RED) {
         services: (reg) => reg.listServices(),
         actions: (reg) => reg.listActions(),
         nodes: (reg) => reg.listNodes(),
+        // topics that carry diagnostics: /diagnostics, /diagnostics_agg, …
+        diagnostics: async (reg) => (await reg.listTopics()).filter((t) => sameType(t.type, DIAGNOSTICS_TYPE)),
+        // managed nodes: the ones that offer <node>/change_state
+        lifecycle: async (reg) => (await reg.listServices())
+            .filter((s) => s.name.endsWith('/change_state') && (!s.type || sameType(s.type, CHANGE_STATE_TYPE)))
+            .map((s) => s.name.slice(0, -'/change_state'.length))
+            .sort(),
         params: (reg, params) => {
             const rosNode = normalizeNode(params.node);
             if (!rosNode) throw new Error('no ROS node given');
@@ -257,11 +300,12 @@ module.exports = function (RED) {
                 token = deployed.credentials && deployed.credentials.token;
             }
         }
-        const verify = verifyTls(body);
-        const key = JSON.stringify([url, token, verify]);
+        // certificates come from the deployed TLS configuration: its content never passes through the editor
+        const wsOptions = tlsOptions(RED, body);
+        const key = JSON.stringify([url, token, wsOptions.rejectUnauthorized !== false, body.tlsConfig || '']);
         let probe = probes.get(key);
         if (!probe) {
-            const client = new RosbridgeClient({ url, token, wsOptions: { rejectUnauthorized: verify }, reconnectMin: 2000, reconnectMax: 10000 });
+            const client = new RosbridgeClient({ url, token, wsOptions, reconnectMin: 2000, reconnectMax: 10000 });
             probe = { client, registry: new TypeRegistry(client), timer: null };
             probes.set(key, probe);
         }

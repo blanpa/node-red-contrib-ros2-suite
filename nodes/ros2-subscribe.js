@@ -30,7 +30,10 @@ module.exports = function (RED) {
         const topic = (config.topic || '').trim();
         const configuredType = (config.rosType || '').trim();
         const throttle = Math.max(0, parseInt(config.throttle, 10) || 0);
-        const queue = Math.max(0, parseInt(config.queue, 10) || 0);
+        // The queue belongs to throttling ("messages kept while throttling"). rosbridge switches to
+        // a queue of that length for any value above 0, also without a throttle, and then drops
+        // messages of a burst — so without a throttle none is sent.
+        const queue = throttle > 0 ? Math.max(0, parseInt(config.queue, 10) || 0) : 0;
         const compression = config.compression === 'cbor' ? 'cbor' : 'none';
         const buffers = !!config.buffers;
         const qos = qosFromConfig(config);
@@ -85,6 +88,7 @@ module.exports = function (RED) {
                 }
                 if (!configuredType && !advertised) {
                     await reportMissing();
+                    if (closed) return;
                     retryTimer = setTimeout(start, RETRY_TYPE_EVERY);
                     return;
                 }
@@ -115,6 +119,8 @@ module.exports = function (RED) {
                 setStatus('wait', `subscribed · waiting for data · ${shortType(currentType)}`);
                 armWatchdog();
             } catch (err) {
+                // a deploy that closed this node also fails its pending rosapi calls: that is no error
+                if (closed) return;
                 setStatus('error', err.message);
                 node.error(`cannot subscribe to ${topic}: ${err.message}`);
                 retryTimer = setTimeout(start, RETRY_TYPE_EVERY);
@@ -130,6 +136,7 @@ module.exports = function (RED) {
                 suggestions = similarNames(topic, topics.map((t) => t.name));
             } catch (_) { /* suggestions are best effort */ }
             const hint = suggestions.length ? ` (did you mean ${suggestions.join(', ')}?)` : '';
+            if (closed) return;
             setStatus('wait', `topic not advertised${hint}`);
             if (!warnedMissing) {
                 warnedMissing = true;

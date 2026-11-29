@@ -1,7 +1,7 @@
 'use strict';
 
 const { statusSetter, shortType, pick, useConnection, qosFromConfig, makeStamper } = require('../lib/node-common');
-const { similarNames, encodeBuffers } = require('../lib/type-registry');
+const { similarNames, encodeBuffers, sameType } = require('../lib/type-registry');
 
 // rosbridge creates the ROS publisher on "advertise"; messages sent before
 // subscribers have matched it are silently dropped by DDS.
@@ -36,7 +36,8 @@ module.exports = function (RED) {
 
         function handleFor(topic, type) {
             const cur = handles.get(topic);
-            if (cur && cur.type === type) return cur;
+            // pkg/Name and pkg/msg/Name are one type: no new advertisement, no delay
+            if (cur && sameType(cur.type, type)) return cur;
             if (cur) {
                 cur.handle.unadvertise();
                 handles.delete(topic);

@@ -1,0 +1,125 @@
+<script type="text/javascript">
+RED.nodes.registerType('ros2-diagnostics', {
+    category: 'ROS 2',
+    color: '#4b8bbe',
+    defaults: {
+        name: { value: '' },
+        connection: { value: '', type: 'ros2-connection' },
+        topic: { value: '/diagnostics' },
+        filter: { value: '' },
+        emit: { value: 'change' },
+        minLevel: { value: 'ok' },
+        staleAfter: { value: 10, validate: function (v) { return v === '' || v === undefined || (!isNaN(v) && Number(v) >= 0); } }
+    },
+    inputs: 0,
+    outputs: 2,
+    outputLabels: ['one message per component', 'summary of all components'],
+    icon: 'ros.svg',
+    paletteLabel: 'diagnostics',
+    label: function () {
+        if (this.name) return this.name;
+        return (this.topic || '/diagnostics') + (this.filter ? ' · ' + this.filter : '');
+    },
+    labelStyle: function () {
+        return this.name ? 'node_label_italic' : '';
+    },
+    oneditprepare: function () {
+        var $topic = $('#node-input-topic');
+        var $hint = $('#ros2-diagnostics-topic-hint');
+        ROS2Suite.attachAutocomplete($topic, 'diagnostics', ROS2Suite.connId, function (entry, name) {
+            if (entry || !name) ROS2Suite.showType($hint, '', 'info');
+            else ROS2Suite.showType($hint, name + ' is not advertised right now — the node waits for it', 'info');
+        }, $hint);
+        if (!$('#node-input-emit').val()) $('#node-input-emit').val('change');
+        if (!$('#node-input-minLevel').val()) $('#node-input-minLevel').val('ok');
+    }
+});
+</script>
+
+<script type="text/html" data-template-name="ros2-diagnostics">
+    <div class="form-row">
+        <label for="node-input-connection"><i class="fa fa-plug"></i> Connection</label>
+        <input type="text" id="node-input-connection">
+    </div>
+    <div class="form-row">
+        <label for="node-input-topic"><i class="fa fa-stethoscope"></i> Topic</label>
+        <input type="text" id="node-input-topic" placeholder="/diagnostics" autocomplete="off">
+        <span id="ros2-diagnostics-topic-hint" class="ros2-hint"></span>
+    </div>
+    <div class="form-row">
+        <label for="node-input-filter"><i class="fa fa-filter"></i> Filter</label>
+        <input type="text" id="node-input-filter" placeholder="all components — or e.g. motor, /camera">
+    </div>
+    <div class="form-row">
+        <label for="node-input-emit"><i class="fa fa-sign-out"></i> Send</label>
+        <select id="node-input-emit" style="width: 70%">
+            <option value="change">when a component changes its level (alarms)</option>
+            <option value="all">every status that arrives (values, trends)</option>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-input-minLevel"><i class="fa fa-exclamation-triangle"></i> Levels</label>
+        <select id="node-input-minLevel" style="width: 70%">
+            <option value="ok">all levels</option>
+            <option value="warn">warnings, errors, stale — and the recovery</option>
+            <option value="error">errors, stale — and the recovery</option>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-input-staleAfter"><i class="fa fa-hourglass-half"></i> Stale after</label>
+        <input type="text" id="node-input-staleAfter" style="width: 50px"> s without an update (0 = never)
+    </div>
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name">
+    </div>
+</script>
+
+<script type="text/html" data-help-name="ros2-diagnostics">
+    <p>Watches the ROS <b>diagnostics</b> of a robot: every driver and device reports its health on
+       <code>/diagnostics</code> (<code>diagnostic_msgs/msg/DiagnosticArray</code>). The node keeps the
+       latest status per component and tells you when one changes — the basis for alarms.</p>
+    <h3>Outputs</h3>
+    <ol class="node-ports">
+        <li>One message per component
+            <dl class="message-properties">
+                <dt>payload <span class="property-type">object</span></dt>
+                <dd><code>{name, level, message, hardwareId, values, previous}</code> — <code>level</code>
+                    and <code>previous</code> are <code>ok</code>, <code>warn</code>, <code>error</code> or
+                    <code>stale</code>; <code>previous</code> is <code>null</code> the first time a component
+                    is seen. <code>values</code> holds the key/value pairs as an object.</dd>
+                <dt>topic <span class="property-type">string</span></dt>
+                <dd>the component name, so a Switch or Join node can sort by it.</dd>
+            </dl>
+        </li>
+        <li>Summary, whenever a component changed
+            <dl class="message-properties">
+                <dt>payload <span class="property-type">object</span></dt>
+                <dd><code>{level, counts: {ok, warn, error, stale}, total, components}</code> —
+                    <code>level</code> is the worst one, <code>components</code> lists
+                    <code>{name, level, message, hardwareId}</code>, worst first.</dd>
+            </dl>
+        </li>
+    </ol>
+    <h3>Properties</h3>
+    <dl class="message-properties">
+        <dt>Topic</dt>
+        <dd><code>/diagnostics</code> for the raw reports of all devices, <code>/diagnostics_agg</code>
+            for the grouped ones of a diagnostic aggregator.</dd>
+        <dt>Filter <span class="property-type">optional</span></dt>
+        <dd>only components whose name or hardware id contains one of these texts (comma separated).</dd>
+        <dt>Send</dt>
+        <dd><i>when a component changes its level</i>: one message per change, e.g. ok → error and later
+            error → ok. <i>every status</i>: all reports as they arrive, e.g. to plot a temperature
+            from <code>values</code>.</dd>
+        <dt>Levels</dt>
+        <dd>limits the first output to problems. The change back to <code>ok</code> is still sent, so an
+            alarm can be cleared.</dd>
+        <dt>Stale after <span class="property-type">seconds</span></dt>
+        <dd>a component that stops reporting is set to <code>stale</code> — a crashed driver sends no
+            error. Reports again: back to its level.</dd>
+    </dl>
+    <h3>Details</h3>
+    <p>The status shows the counts per level, coloured by the worst one. Components that vanish stay
+       in the summary as <code>stale</code> until the flow is deployed again.</p>
+</script>

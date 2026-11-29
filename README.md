@@ -1,7 +1,7 @@
 # node-red-contrib-ros2-suite
 
 Node-RED nodes for ROS 2: subscribe, publish, service client and server, action client and
-server, parameters, TF and discovery. They talk to [rosbridge](https://github.com/RobotWebTools/rosbridge_suite)
+server, parameters, TF, lifecycle nodes, diagnostics and discovery. They talk to [rosbridge](https://github.com/RobotWebTools/rosbridge_suite)
 (JSON over WebSocket), so Node-RED needs **no ROS installation and no rclnodejs**. Install
 from the palette and point the nodes at your robot.
 
@@ -16,9 +16,15 @@ from the palette and point the nodes at your robot.
 - **Action server.** A flow can provide a ROS action, with feedback and cancel.
 - **Parameters.** Get, set, list and describe the parameters of any ROS node.
 - **TF.** Look up the transform between two frames, e.g. the robot's pose in the map.
+- **Lifecycle.** Read the state of managed nodes, start them up or reset them, and watch
+  them: a state change or a crashed node becomes a message.
+- **Diagnostics.** `/diagnostics` as alarms: one message when a device changes its level,
+  stale detection for devices that stop reporting, and a summary of all of them.
 - **QoS** per subscribe and publish node, and **header stamps** filled in for you.
 - **Binary data.** `uint8[]` fields as `Buffer` in both directions, and CBOR for images,
   scans and point clouds.
+- **TLS with your own CA and client certificates** (mutual TLS), through Node-RED's TLS
+  configuration.
 - **Reconnect** with backoff. Subscriptions, advertisements and services are restored,
   and running calls and goals fail cleanly instead of hanging.
 
@@ -113,6 +119,11 @@ client node calls it. It needs the ROS package `example_interfaces`, which the D
 installs. From ROS:
 `ros2 action send_goal --feedback /nodered/fibonacci example_interfaces/action/Fibonacci "{order: 8}"`.
 
+A third example, *lifecycle-diagnostics*, starts and resets the managed node `/lc_talker` (the
+`lifecycle_talker` demo, which the Docker setup runs) and watches its state, and turns
+diagnostics reports into alarms. The reports are published by the flow itself, so it needs no
+hardware.
+
 ## Nodes
 
 All nodes follow the same conventions:
@@ -130,7 +141,16 @@ All nodes follow the same conventions:
 
 Host, port, path and TLS, or a full URL. The optional token is sent as `Authorization: Bearer …`.
 Untick *verify the server certificate* for rosbridge's own TLS with a self-signed certificate
-(`ssl:=true certfile:=… keyfile:=…`). Also sets the reconnect backoff limits and the default
+(`ssl:=true certfile:=… keyfile:=…`).
+
+For a company PKI, select a *TLS config* instead (Node-RED's own TLS configuration node, the
+one MQTT uses): its **CA certificate** verifies the server, and its **certificate and key**
+identify Node-RED to a server or reverse proxy that asks for a client certificate (mutual
+TLS). The configuration then also decides whether the server certificate is verified. A
+connection whose TLS configuration is missing or invalid does not connect at all, rather than
+connecting without it.
+
+The connection node also sets the reconnect backoff limits and the default
 service timeout. The socket opens when the first node using the connection starts. The config
 dialog shows the live connection state.
 
@@ -299,6 +319,58 @@ to a point in time, so for a fast-moving robot the result is as old as the slowe
 in the chain (`msg.ros.ageMs`; *Max age* turns a stale transform into an error). Trigger the
 node with an inject node to poll. Unknown frames fail with similar names as suggestions.
 
+### ros2-lifecycle
+
+Reads and changes the state of a managed (lifecycle) node — drivers, Nav2 servers, ros2_control
+and other nodes that are configured and activated from outside. The editor completes the names
+of the managed nodes that are running.
+
+| Operation | Does | Output `payload` |
+|---|---|---|
+| `get` | reads the state | `unconfigured`, `inactive`, `active` or `finalized` |
+| `transitions` | lists what is possible now | `[{id, label, from, to}]` |
+| `startup` | brings the node to `active`, over `configure` and `activate` as needed | the state reached |
+| `reset` | brings it back to `unconfigured`, over `deactivate` and `cleanup` as needed | the state reached |
+| `shutdown` | brings it to `finalized` | the state reached |
+| `configure`, `activate`, `deactivate`, `cleanup` | one transition | the state reached |
+
+`startup`, `reset` and `shutdown` name the state you want, so they do nothing when the node is
+there already. A single transition fails when it is not possible in the current state, and the
+error lists the ones that are. A transition the node refuses fails with the state it ended in.
+`msg.operation` overrides the configured operation, `msg.node` follows the override rule above,
+and `msg.ros` is `{node, operation, state: {id, label}, previous, transitions}`. *Timeout* applies
+to each transition; drivers that load maps or connect to hardware may need more than the
+connection's default.
+
+With *watch*, the node gets a second output and its status shows the live state of the
+configured node. Every change is sent, also the ones triggered elsewhere: `payload` is the new
+state, `topic` the ROS node, `msg.ros` is `{node, state, previous, transition, source}`. The
+changes come from the node's own transition events; in addition the node is asked every few
+seconds whether it still answers, so a managed node that crashes or is stopped shows up as
+`unavailable`.
+
+### ros2-diagnostics
+
+Watches the diagnostics that ROS drivers and devices publish on `/diagnostics`
+(`diagnostic_msgs/msg/DiagnosticArray`), and keeps the latest status per component. No input;
+two outputs:
+
+1. One message per component: `payload` is `{name, level, message, hardwareId, values,
+   previous}`, `topic` is the component name. `level` and `previous` are `ok`, `warn`, `error`
+   or `stale`; `values` holds the key/value pairs as an object.
+2. A summary whenever a component changed: `{level, counts: {ok, warn, error, stale}, total,
+   components}` with the worst level first — ready for a dashboard table or a stack light.
+
+| Setting | Does |
+|---|---|
+| *Topic* | `/diagnostics`, or `/diagnostics_agg` behind a diagnostic aggregator |
+| *Filter* | only components whose name or hardware id contains one of these texts |
+| *Send* | *when a component changes its level* (alarms) or *every status* (values, trends) |
+| *Levels* | all, from warnings, or errors only — the change back to `ok` is still sent, so an alarm can be cleared |
+| *Stale after* | a component that stops reporting for this long becomes `stale`; a crashed driver sends no error |
+
+The status shows the counts per level, coloured by the worst one.
+
 ## Silent-topic diagnosis (QoS)
 
 A subscription that receives nothing for 5 s checks the topic list and keeps checking until
@@ -413,11 +485,14 @@ npm run test:integration    # against a real rosbridge at ws://localhost:9090
 ```
 
 `test/mock-rosbridge.js` imitates rosbridge and rosapi, including the typedef spellings, the
-hidden action topics and the `action_type` crash of real rosapi.
+hidden action topics and the `action_type` crash of real rosapi. It can also serve `wss://`
+and ask for client certificates; the TLS tests create their certificates with `openssl` and are
+skipped where it is not installed.
 
 The integration tests in `test/integration/` drive the nodes against real turtlesim: subscribe
 (JSON and CBOR), publish, service client and server, action client and server with cancel,
-parameters, QoS, header stamps (system time and `/clock`), TF, binary data and a reconnect. Start the ROS side first (`ROS_DISTRO` selects the distro; set
+parameters, QoS, header stamps (system time and `/clock`), TF, binary data, a reconnect, the
+managed node of the lifecycle demo and diagnostics. Start the ROS side first (`ROS_DISTRO` selects the distro; set
 `ROSBRIDGE_URL` to test against another rosbridge):
 
 ```sh
@@ -432,4 +507,14 @@ and Rolling. See [ARCHITECTURE.md](ARCHITECTURE.md) for the layering and
 
 ## License
 
-Apache-2.0
+`(Apache-2.0 AND CC-BY-NC-4.0)`: the code is Apache-2.0 (see [LICENSE](LICENSE)), the node icon
+is CC BY-NC 4.0. Because of the icon, the package as published is not free for commercial use
+without permission from Open Robotics.
+
+The node icon (`nodes/icons/ros.svg`) is the ROS "Nine Dots" logo from
+[openrobotics/artwork](https://github.com/openrobotics/artwork), recoloured white. It is not
+covered by the Apache license: the artwork is licensed
+[CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), and the "ROS" name and the
+"Nine Dots" logo are trademarks of Open Source Robotics Foundation, Inc., used here under the
+[ROS trademark rules](https://www.ros.org/blog/media/) to show that the nodes talk to ROS. This
+project is not affiliated with or endorsed by Open Robotics.

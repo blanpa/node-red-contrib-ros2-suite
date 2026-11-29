@@ -1,6 +1,6 @@
 'use strict';
 
-const { statusSetter, pick, useConnection } = require('../lib/node-common');
+const { statusSetter, pick, useConnection, explainRosNode } = require('../lib/node-common');
 const { similarNames, isPlainObject } = require('../lib/type-registry');
 const params = require('../lib/params');
 
@@ -33,19 +33,6 @@ module.exports = function (RED) {
             const useMsg = fromMsg.length && (!configParam || allowOverride);
             if (useMsg) return { names: fromMsg, single: !Array.isArray(msg.param) };
             return { names: configParam ? [configParam] : [], single: true };
-        }
-
-        async function explain(rosNode, err) {
-            if (err.code !== 'TIMEOUT' && !/does not exist/i.test(err.message)) return err;
-            try {
-                const nodes = await conn.registry.listNodes();
-                if (!nodes.includes(rosNode)) {
-                    const similar = similarNames(rosNode, nodes);
-                    const hint = similar.length ? ` — did you mean ${similar.join(', ')}?` : '';
-                    err.message = `ROS node ${rosNode} is not running${hint} (${err.message})`;
-                }
-            } catch (_) { /* keep the original error */ }
-            return err;
         }
 
         async function unknownParameters(rosNode, missing) {
@@ -138,7 +125,7 @@ module.exports = function (RED) {
                 if (!rosNode) throw new Error('no ROS node — set it on the node or pass msg.node (e.g. /turtlesim)');
                 if (!conn.client.connected) throw new Error(`not connected to rosbridge at ${conn.url}`);
                 setStatus('busy', `${operation}…`);
-                const text = await run[operation](rosNode, msg).catch((err) => explain(rosNode, err).then((e) => { throw e; }));
+                const text = await run[operation](rosNode, msg).catch((err) => explainRosNode(conn, rosNode, err).then((e) => { throw e; }));
                 setStatus('ok', text);
                 send(msg);
                 done();

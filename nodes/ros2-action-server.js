@@ -29,9 +29,11 @@ module.exports = function (RED) {
         const goals = new Map(); // goalId -> goal handle of the client
         let served = 0;
         let server = null;
+        let failure = null; // why the action is not provided
 
         function showIdle() {
-            if (goals.size) setStatus('busy', `${goals.size} goal${goals.size > 1 ? 's' : ''} running`);
+            if (failure) setStatus('error', failure);
+            else if (goals.size) setStatus('busy', `${goals.size} goal${goals.size > 1 ? 's' : ''} running`);
             else setStatus(served ? 'ok' : 'idle', served ? `served ${served} · ${action}` : `serving ${action}`);
         }
 
@@ -44,25 +46,33 @@ module.exports = function (RED) {
             _ros2: { replyTo: node.id, goalId }
         });
 
-        try {
-            server = conn.client.advertiseAction(action, fullType(type, 'action'), {
-                onGoal: (args, goal) => {
-                    goals.set(goal.id, goal);
-                    showIdle();
-                    node.send([{ payload: args, ...meta(goal.id) }, null]);
-                },
-                onCancel: (goalId) => {
-                    node.send([null, { payload: { goalId }, ...meta(goalId) }]);
-                },
-                onLost: (goalId) => {
-                    if (!goals.delete(goalId)) return;
-                    node.warn(`${action}: goal ${goalId} was lost with the connection to rosbridge`);
-                }
-            });
-        } catch (err) {
-            setStatus('error', err.message);
-            node.error(err.message);
+        // Fails when another node of this connection provides the action already. The reason
+        // stays in the status, and every new connection is another attempt.
+        function advertise() {
+            if (server) return;
+            try {
+                server = conn.client.advertiseAction(action, fullType(type, 'action'), handlers);
+                failure = null;
+            } catch (err) {
+                if (failure !== err.message) node.error(err.message);
+                failure = err.message;
+            }
         }
+        const handlers = {
+            onGoal: (args, goal) => {
+                goals.set(goal.id, goal);
+                showIdle();
+                node.send([{ payload: args, ...meta(goal.id) }, null]);
+            },
+            onCancel: (goalId) => {
+                node.send([null, { payload: { goalId }, ...meta(goalId) }]);
+            },
+            onLost: (goalId) => {
+                if (!goals.delete(goalId)) return;
+                node.warn(`${action}: goal ${goalId} was lost with the connection to rosbridge`);
+            }
+        };
+        advertise();
 
         node.on('input', async (msg, send, done) => {
             const ref = msg._ros2;
@@ -114,7 +124,9 @@ module.exports = function (RED) {
         });
 
         const release = useConnection(node, conn, setStatus, (state) => {
-            if (state === 'connected') showIdle();
+            if (state !== 'connected') return;
+            advertise();
+            showIdle();
         });
         node.on('close', (done) => {
             for (const goal of goals.values()) goal.abort();

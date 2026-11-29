@@ -1,0 +1,397 @@
+[
+    {
+        "id": "tab_ros2_lc_diag",
+        "type": "tab",
+        "label": "ROS 2 lifecycle + diagnostics",
+        "disabled": false,
+        "info": "Managed (lifecycle) nodes and diagnostics.\n\n**Lifecycle:** needs a managed node. The Docker setup in `docker/` runs the ROS 2 demo for it; on your own machine: `sudo apt install ros-$ROS_DISTRO-lifecycle` and `ros2 run lifecycle lifecycle_talker` (its node is `/lc_talker`).\n\n**Diagnostics:** the injects publish reports to `/diagnostics` themselves, so no hardware is needed. With a real robot, delete the publish part."
+    },
+    {
+        "id": "conn_lc_diag",
+        "type": "ros2-connection",
+        "name": "rosbridge",
+        "host": "localhost",
+        "port": 9090,
+        "tls": false,
+        "verifyTls": true,
+        "tlsConfig": "",
+        "path": "",
+        "url": "",
+        "reconnectMin": 1,
+        "reconnectMax": 30,
+        "serviceTimeout": 10
+    },
+    {
+        "id": "lc_c",
+        "type": "comment",
+        "z": "tab_ros2_lc_diag",
+        "name": "Lifecycle: start a managed node up, reset it, watch its state",
+        "info": "The status under the node shows the live state. The second output sends every change, also when you run `ros2 lifecycle set /lc_talker deactivate` in a terminal, and `unavailable` when the node is stopped.",
+        "x": 300,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "lc_get",
+        "type": "inject",
+        "z": "tab_ros2_lc_diag",
+        "name": "get",
+        "props": [
+            {
+                "p": "operation",
+                "v": "get",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 130,
+        "y": 120,
+        "wires": [
+            [
+                "lc_node"
+            ]
+        ]
+    },
+    {
+        "id": "lc_up",
+        "type": "inject",
+        "z": "tab_ros2_lc_diag",
+        "name": "startup (to active)",
+        "props": [
+            {
+                "p": "operation",
+                "v": "startup",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 170,
+        "y": 160,
+        "wires": [
+            [
+                "lc_node"
+            ]
+        ]
+    },
+    {
+        "id": "lc_down",
+        "type": "inject",
+        "z": "tab_ros2_lc_diag",
+        "name": "reset (to unconfigured)",
+        "props": [
+            {
+                "p": "operation",
+                "v": "reset",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 180,
+        "y": 200,
+        "wires": [
+            [
+                "lc_node"
+            ]
+        ]
+    },
+    {
+        "id": "lc_tr",
+        "type": "inject",
+        "z": "tab_ros2_lc_diag",
+        "name": "what is possible now?",
+        "props": [
+            {
+                "p": "operation",
+                "v": "transitions",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 170,
+        "y": 240,
+        "wires": [
+            [
+                "lc_node"
+            ]
+        ]
+    },
+    {
+        "id": "lc_node",
+        "type": "ros2-lifecycle",
+        "z": "tab_ros2_lc_diag",
+        "name": "",
+        "connection": "conn_lc_diag",
+        "operation": "get",
+        "node": "/lc_talker",
+        "timeout": "",
+        "watch": true,
+        "interval": 5,
+        "allowOverride": false,
+        "outputs": 2,
+        "x": 440,
+        "y": 180,
+        "wires": [
+            [
+                "lc_res"
+            ],
+            [
+                "lc_chg"
+            ]
+        ]
+    },
+    {
+        "id": "lc_res",
+        "type": "debug",
+        "z": "tab_ros2_lc_diag",
+        "name": "result",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 650,
+        "y": 160,
+        "wires": []
+    },
+    {
+        "id": "lc_chg",
+        "type": "debug",
+        "z": "tab_ros2_lc_diag",
+        "name": "state changed",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 670,
+        "y": 200,
+        "wires": []
+    },
+    {
+        "id": "lc_catch",
+        "type": "catch",
+        "z": "tab_ros2_lc_diag",
+        "name": "not possible / refused",
+        "scope": [
+            "lc_node"
+        ],
+        "uncaught": false,
+        "x": 180,
+        "y": 300,
+        "wires": [
+            [
+                "lc_err"
+            ]
+        ]
+    },
+    {
+        "id": "lc_err",
+        "type": "debug",
+        "z": "tab_ros2_lc_diag",
+        "name": "lifecycle error",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "error.message",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 440,
+        "y": 300,
+        "wires": []
+    },
+    {
+        "id": "dg_c",
+        "type": "comment",
+        "z": "tab_ros2_lc_diag",
+        "name": "Diagnostics: alarms when a device changes its level",
+        "info": "The node keeps the latest status per component. First output: one message per change. Second output: the summary of all components. A component that stops reporting becomes `stale` after 10 s \u2014 wait after an inject to see it.",
+        "x": 270,
+        "y": 380,
+        "wires": []
+    },
+    {
+        "id": "dg_ok",
+        "type": "inject",
+        "z": "tab_ros2_lc_diag",
+        "name": "gripper ok",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "{\"status\": [{\"level\": 0, \"name\": \"gripper: motor\", \"message\": \"running\", \"hardware_id\": \"gripper-1\", \"values\": [{\"key\": \"temperature\", \"value\": \"41.5\"}]}]}",
+        "payloadType": "json",
+        "x": 140,
+        "y": 440,
+        "wires": [
+            [
+                "dg_pub"
+            ]
+        ]
+    },
+    {
+        "id": "dg_warn",
+        "type": "inject",
+        "z": "tab_ros2_lc_diag",
+        "name": "gripper warm",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "{\"status\": [{\"level\": 1, \"name\": \"gripper: motor\", \"message\": \"temperature high\", \"hardware_id\": \"gripper-1\", \"values\": [{\"key\": \"temperature\", \"value\": \"68.0\"}]}]}",
+        "payloadType": "json",
+        "x": 140,
+        "y": 480,
+        "wires": [
+            [
+                "dg_pub"
+            ]
+        ]
+    },
+    {
+        "id": "dg_err",
+        "type": "inject",
+        "z": "tab_ros2_lc_diag",
+        "name": "gripper overheated",
+        "props": [
+            {
+                "p": "payload"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "{\"status\": [{\"level\": 2, \"name\": \"gripper: motor\", \"message\": \"overheated \\u2014 stopped\", \"hardware_id\": \"gripper-1\", \"values\": [{\"key\": \"temperature\", \"value\": \"92.5\"}]}]}",
+        "payloadType": "json",
+        "x": 160,
+        "y": 520,
+        "wires": [
+            [
+                "dg_pub"
+            ]
+        ]
+    },
+    {
+        "id": "dg_pub",
+        "type": "ros2-publish",
+        "z": "tab_ros2_lc_diag",
+        "name": "",
+        "connection": "conn_lc_diag",
+        "topic": "/diagnostics",
+        "rosType": "diagnostic_msgs/msg/DiagnosticArray",
+        "validation": "strict",
+        "latch": false,
+        "allowOverride": false,
+        "qos": "auto",
+        "qosReliability": "reliable",
+        "qosDurability": "volatile",
+        "qosDepth": 10,
+        "stamp": "system",
+        "x": 400,
+        "y": 480,
+        "wires": [
+            []
+        ]
+    },
+    {
+        "id": "dg_node",
+        "type": "ros2-diagnostics",
+        "z": "tab_ros2_lc_diag",
+        "name": "",
+        "connection": "conn_lc_diag",
+        "topic": "/diagnostics",
+        "filter": "",
+        "emit": "change",
+        "minLevel": "ok",
+        "staleAfter": 10,
+        "x": 150,
+        "y": 600,
+        "wires": [
+            [
+                "dg_out"
+            ],
+            [
+                "dg_sum"
+            ]
+        ]
+    },
+    {
+        "id": "dg_out",
+        "type": "debug",
+        "z": "tab_ros2_lc_diag",
+        "name": "component changed",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 410,
+        "y": 580,
+        "wires": []
+    },
+    {
+        "id": "dg_sum",
+        "type": "debug",
+        "z": "tab_ros2_lc_diag",
+        "name": "summary",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 380,
+        "y": 620,
+        "wires": []
+    }
+]

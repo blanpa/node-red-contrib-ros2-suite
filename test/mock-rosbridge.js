@@ -4,6 +4,7 @@
 // client, the registry and the nodes without a ROS installation. Typedefs use
 // the spellings Jazzy's rosapi reports (double/float for float64/float32).
 
+const https = require('https');
 const { WebSocketServer } = require('ws');
 const { normalizeType } = require('../lib/type-registry');
 
@@ -81,6 +82,22 @@ function cborEncode(v) {
     return Buffer.concat([cborHead(5, keys.length), ...keys.flatMap((k) => [cborEncode(k), cborEncode(v[k])])]);
 }
 
+// lifecycle_msgs/msg/State and the transitions `ros2 lifecycle` offers, by start state
+const LIFECYCLE_STATES = {
+    1: 'unconfigured', 2: 'inactive', 3: 'active', 4: 'finalized',
+    10: 'configuring', 11: 'cleaningup', 12: 'shuttingdown', 13: 'activating', 14: 'deactivating'
+};
+const LIFECYCLE_RUNNING = { configure: 10, cleanup: 11, shutdown: 12, activate: 13, deactivate: 14 };
+const LIFECYCLE_TRANSITIONS = [
+    { id: 1, label: 'configure', from: 1, to: 2 },
+    { id: 5, label: 'shutdown', from: 1, to: 4 },
+    { id: 2, label: 'cleanup', from: 2, to: 1 },
+    { id: 3, label: 'activate', from: 2, to: 3 },
+    { id: 6, label: 'shutdown', from: 2, to: 4 },
+    { id: 4, label: 'deactivate', from: 3, to: 2 },
+    { id: 7, label: 'shutdown', from: 3, to: 4 }
+];
+
 const PARAM_FIELDS = [null, 'bool_value', 'integer_value', 'double_value', 'string_value',
     'byte_array_value', 'bool_array_value', 'integer_array_value', 'double_array_value', 'string_array_value'];
 
@@ -102,6 +119,9 @@ function typedefClosure(typeName) {
 class MockRosbridge {
     constructor(opts = {}) {
         this.port = opts.port || 0;
+        // {key, cert, ca?, requestCert?} serves wss://; with requestCert only clients with a certificate of `ca` get in
+        this.tls = opts.tls || null;
+        this.server = null;
         this.wss = null;
         this.sockets = new Set();
         this.received = [];
@@ -175,6 +195,8 @@ class MockRosbridge {
                 })
             }]
         ]);
+        this._addLifecycleNode('/lifecycle_talker');
+
         // name -> rcl_interfaces/msg/ParameterValue (only the field in use)
         this.parameters = new Map([
             ['background_r', { type: 2, integer_value: 69 }],
@@ -199,22 +221,83 @@ class MockRosbridge {
         this.clientGoals = new Map(); // goal id -> {feedback: [], resolve}
     }
 
+    /**
+     * A managed node with the standard lifecycle state machine. `this.lifecycle.get(name)`
+     * is {state, refuse: Set<label>, delayMs}: a refused transition answers success: false
+     * and leaves the state alone; delayMs holds every transition back.
+     */
+    _addLifecycleNode(name) {
+        if (!this.lifecycle) this.lifecycle = new Map();
+        const node = { state: 1, refuse: new Set(), delayMs: 0 };
+        this.lifecycle.set(name, node);
+        this.nodes.push(name);
+        this.topics.push({ name: `${name}/transition_event`, type: 'lifecycle_msgs/msg/TransitionEvent' });
+        const available = () => LIFECYCLE_TRANSITIONS.filter((t) => t.from === node.state);
+        const state = (id) => ({ id, label: LIFECYCLE_STATES[id] });
+        // like a real node: a transition leads into the state the node is in while it runs
+        const describe = (t) => ({
+            transition: { id: t.id, label: t.label },
+            start_state: state(t.from),
+            goal_state: state(LIFECYCLE_RUNNING[t.label])
+        });
+        this.services.set(`${name}/get_state`, {
+            type: 'lifecycle_msgs/srv/GetState',
+            handler: () => ({ current_state: { id: node.state, label: LIFECYCLE_STATES[node.state] } })
+        });
+        this.services.set(`${name}/get_available_transitions`, {
+            type: 'lifecycle_msgs/srv/GetAvailableTransitions',
+            handler: () => ({ available_transitions: available().map(describe) })
+        });
+        this.services.set(`${name}/change_state`, {
+            type: 'lifecycle_msgs/srv/ChangeState',
+            handler: async ({ transition }) => {
+                if (node.delayMs) await new Promise((r) => setTimeout(r, node.delayMs));
+                const t = available().find((x) => x.id === transition.id);
+                if (!t || node.refuse.has(t.label)) return { success: false };
+                node.state = t.to;
+                // two events per transition, as rcl_lifecycle sends them
+                const timestamp = Date.now() * 1000000;
+                this.publish(`${name}/transition_event`, { timestamp, ...describe(t) });
+                this.publish(`${name}/transition_event`, {
+                    timestamp,
+                    transition: { id: 10 + t.id, label: `on_${t.label}_success` },
+                    start_state: state(LIFECYCLE_RUNNING[t.label]),
+                    goal_state: state(t.to)
+                });
+                return { success: true };
+            }
+        });
+    }
+
     get url() {
-        return `ws://127.0.0.1:${this.port}`;
+        return `${this.tls ? 'wss' : 'ws'}://127.0.0.1:${this.port}`;
     }
 
     start() {
         return new Promise((resolve, reject) => {
-            this.wss = new WebSocketServer({ port: this.port, host: '127.0.0.1' });
-            this.wss.once('error', reject);
-            this.wss.once('listening', () => {
-                this.port = this.wss.address().port;
-                resolve(this);
-            });
+            if (this.tls) {
+                this.server = https.createServer({ ...this.tls, rejectUnauthorized: !!this.tls.requestCert });
+                this.wss = new WebSocketServer({ server: this.server });
+                this.server.once('error', reject);
+                this.server.listen(this.port, '127.0.0.1', () => {
+                    this.port = this.server.address().port;
+                    resolve(this);
+                });
+            } else {
+                this.wss = new WebSocketServer({ port: this.port, host: '127.0.0.1' });
+                this.wss.once('error', reject);
+                this.wss.once('listening', () => {
+                    this.port = this.wss.address().port;
+                    resolve(this);
+                });
+            }
             this.wss.on('connection', (ws, req) => {
                 ws.subs = new Map(); // topic -> Set(id)
                 ws.cbor = new Set(); // topics subscribed with compression: "cbor"
                 ws.headers = req.headers;
+                // CN of the client certificate, when the client showed one
+                const peer = this.tls && req.socket.getPeerCertificate ? req.socket.getPeerCertificate() : null;
+                ws.clientName = (peer && peer.subject && peer.subject.CN) || null;
                 this.sockets.add(ws);
                 ws.on('message', (data) => this._onFrame(ws, JSON.parse(data.toString())));
                 ws.on('close', () => {
@@ -232,7 +315,13 @@ class MockRosbridge {
         return new Promise((resolve) => {
             if (!this.wss) return resolve();
             for (const ws of this.sockets) ws.terminate();
-            this.wss.close(() => resolve());
+            const server = this.server;
+            this.server = null;
+            this.wss.close(() => {
+                if (!server) return resolve();
+                server.close(() => resolve());
+                if (server.closeAllConnections) server.closeAllConnections();
+            });
             this.wss = null;
         });
     }

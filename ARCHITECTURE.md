@@ -13,12 +13,13 @@ diagnosis, validation, actions with status events, a service server, and paramet
 │  Editor (browser)                                            │
 │  ros2-*.html   autocomplete, type hint, template button      │
 │        │  HTTP  /ros2-suite/:id/{topics,services,actions,    │
-│        │        nodes,params,template,state}                 │
+│        │        nodes,params,lifecycle,diagnostics,          │
+│        │        template,state}                              │
 │        │        /ros2-suite/probe/…  (undeployed connections)│
 ├────────▼─────────────────────────────────────────────────────┤
 │  Runtime nodes (nodes/)                                      │
 │  subscribe · publish · service · action · action-server ·    │
-│  browse · param · tf                                         │
+│  browse · param · tf · lifecycle · diagnostics               │
 │        │                                                     │
 │  ros2-connection (config node)  ─ holds exactly ONE client   │
 │        │                                                     │
@@ -31,6 +32,8 @@ diagnosis, validation, actions with status events, a service server, and paramet
 │                        templates, validation, binary fields  │
 │  params.js             parameter services, ParameterValue    │
 │  tf.js                 transform tree and lookups            │
+│  lifecycle.js          managed nodes: state, transitions     │
+│  diagnostics.js        status per component, changes, stale  │
 │  cbor.js               CBOR decoder for compressed topics    │
 │  node-common.js        status dot, Hz meter, msg overrides   │
 ├──────────────────────────────────────────────────────────────┤
@@ -88,11 +91,25 @@ values and `rcl_interfaces/msg/ParameterValue`; the hint settles integer versus 
 per connection, alive while tf nodes exist). `lookup(target, source)` walks both frames up to
 their root and composes the transforms; there is no interpolation in time.
 
+### lib/lifecycle.js
+Managed nodes go through the services each of them offers (`<node>/get_state`, `change_state`,
+`get_available_transitions`). `changeState(client, node, label)` looks the transition up by its
+label in what the node offers right now — `shutdown` has a different id in every state — and
+`reachState(client, node, target)` walks to `active | inactive | unconfigured | finalized`.
+A node announces a transition with the state it is in while it runs (`activating`); the `to` of
+a listed transition is the state it settles in.
+
+### lib/diagnostics.js
+`DiagnosticsTable` keeps the latest `DiagnosticStatus` per component name: `update(statuses)`
+returns one report per component with `previous` and `changed`, `sweep()` turns components
+without an update into `stale`, `summary()` counts the levels and names the worst. The `level`
+byte is read in every shape rosbridge sends it; an unreadable one counts as an error.
+
 ### Nodes
 
 | Node | In/Out | Core behaviour |
 |---|---|---|
-| **ros2-connection** (config) | – | host/port/TLS/URL/token, reconnect limits, service timeout, admin endpoints; connects on first use, closes when unused |
+| **ros2-connection** (config) | – | host/port/TLS/URL/token, optional `tls-config` (CA, client certificate), reconnect limits, service timeout, admin endpoints; connects on first use, closes when unused |
 | **ros2-subscribe** | 0/1 | topic (autocomplete), optional type (auto), throttle, queue, QoS, JSON or CBOR, Buffers, Hz status, diagnosis after 5 s |
 | **ros2-publish** | 1/1 | type auto or `msg.rosType`, validation `strict|warn|off`, advertise cache, latch, QoS, header stamps, Buffers |
 | **ros2-service** | 1/1 | client or server mode (`msg._ros2.replyTo`) |
@@ -101,6 +118,8 @@ their root and composes the transforms; there is no interpolation in time.
 | **ros2-tf** | 1/1 | `lookup` (target ← source) or `frames` |
 | **ros2-browse** | 1/1 | `topics|services|actions|nodes|all|template` |
 | **ros2-param** | 1/1 | `get|set|list|describe` for the parameters of a ROS node |
+| **ros2-lifecycle** | 1/1–2 | `get|transitions|startup|reset|shutdown|configure|activate|deactivate|cleanup`; with *watch* a second output for state changes (transition events plus a periodic check) |
+| **ros2-diagnostics** | 0/2 | `/diagnostics` per component: level changes or every status, filter, minimum level, stale detection; second output is the summary |
 
 ### msg conventions
 - `msg.payload` = ROS message / request / goal / parameter value
@@ -111,10 +130,10 @@ their root and composes the transforms; there is no interpolation in time.
 - Errors always go through `done(err)`, so Catch nodes work
 
 ### Tests
-- `npm test`: client, registry, CBOR, parameters and every node against
-  `test/mock-rosbridge.js`
-- `npm run test:integration`: the nodes against a real rosbridge with turtlesim
-  (`docker/Dockerfile.ros2`); CI runs it on Humble, Jazzy, Kilted and Rolling
+- `npm test`: client, registry, CBOR, parameters, lifecycle, diagnostics, TLS and every node
+  against `test/mock-rosbridge.js`
+- `npm run test:integration`: the nodes against a real rosbridge with turtlesim and the
+  `lifecycle_talker` demo (`docker/Dockerfile.ros2`); CI runs it on Humble, Jazzy, Kilted and Rolling
 
 ### Later
 TF lookups at a point in time (interpolation), a Zenoh transport behind the same client interface, an MQTT/UNS bridge node.

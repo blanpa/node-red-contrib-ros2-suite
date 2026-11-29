@@ -1,0 +1,148 @@
+<script type="text/javascript">
+RED.nodes.registerType('ros2-lifecycle', {
+    category: 'ROS 2',
+    color: '#4b8bbe',
+    defaults: {
+        name: { value: '' },
+        connection: { value: '', type: 'ros2-connection' },
+        operation: { value: 'get' },
+        node: { value: '' },
+        timeout: { value: '', validate: function (v) { return v === '' || v === undefined || (!isNaN(v) && Number(v) >= 0); } },
+        watch: { value: false },
+        interval: { value: 5, validate: function (v) { return v === '' || v === undefined || (!isNaN(v) && Number(v) >= 0); } },
+        allowOverride: { value: false },
+        outputs: { value: 1 }
+    },
+    inputs: 1,
+    outputs: 1,
+    outputLabels: ['result of the operation', 'state changes'],
+    icon: 'ros.svg',
+    paletteLabel: 'lifecycle',
+    label: function () {
+        if (this.name) return this.name;
+        if (!this.node) return 'ros2 lifecycle';
+        return this.operation + ' ' + this.node;
+    },
+    labelStyle: function () {
+        return this.name ? 'node_label_italic' : '';
+    },
+    oneditprepare: function () {
+        var $node = $('#node-input-node');
+        var $hint = $('#ros2-lifecycle-node-hint');
+        var $watch = $('#node-input-watch');
+        ROS2Suite.attachAutocomplete($node, 'lifecycle', ROS2Suite.connId, function (entry, name) {
+            if (entry || !name) ROS2Suite.showType($hint, '', 'info');
+            else ROS2Suite.showType($hint, name + ' is not running as a lifecycle node right now', 'warn');
+        }, $hint);
+        if ($('#node-input-interval').val() === '') $('#node-input-interval').val(5);
+        $watch.on('change', function () {
+            $('.ros2-lifecycle-watch').toggle($watch.is(':checked'));
+        }).trigger('change');
+    },
+    oneditsave: function () {
+        this.outputs = $('#node-input-watch').is(':checked') ? 2 : 1;
+    }
+});
+</script>
+
+<script type="text/html" data-template-name="ros2-lifecycle">
+    <div class="form-row">
+        <label for="node-input-connection"><i class="fa fa-plug"></i> Connection</label>
+        <input type="text" id="node-input-connection">
+    </div>
+    <div class="form-row">
+        <label for="node-input-node"><i class="fa fa-circle-o"></i> ROS node</label>
+        <input type="text" id="node-input-node" placeholder="/camera_driver" autocomplete="off">
+        <span id="ros2-lifecycle-node-hint" class="ros2-hint"></span>
+    </div>
+    <div class="form-row">
+        <label for="node-input-operation"><i class="fa fa-wrench"></i> Operation</label>
+        <select id="node-input-operation" style="width: 70%">
+            <option value="get">get — the current state</option>
+            <option value="transitions">transitions — what is possible now</option>
+            <optgroup label="to a state, over as many transitions as needed">
+                <option value="startup">startup — bring to active</option>
+                <option value="reset">reset — back to unconfigured</option>
+                <option value="shutdown">shutdown — to finalized</option>
+            </optgroup>
+            <optgroup label="one transition">
+                <option value="configure">configure — unconfigured → inactive</option>
+                <option value="activate">activate — inactive → active</option>
+                <option value="deactivate">deactivate — active → inactive</option>
+                <option value="cleanup">cleanup — inactive → unconfigured</option>
+            </optgroup>
+        </select>
+    </div>
+    <div class="form-row">
+        <label for="node-input-timeout"><i class="fa fa-clock-o"></i> Timeout</label>
+        <input type="text" id="node-input-timeout" style="width: 70px" placeholder="default"> s per transition (empty = the connection's service timeout, 0 = none)
+    </div>
+    <div class="form-row">
+        <input type="checkbox" id="node-input-watch" style="display: inline-block; width: auto; vertical-align: top; margin-left: 105px;">
+        <label for="node-input-watch" style="width: auto;">watch the node: second output for state changes</label>
+    </div>
+    <div class="form-row ros2-lifecycle-watch">
+        <label for="node-input-interval"><i class="fa fa-heartbeat"></i> Check</label>
+        every <input type="text" id="node-input-interval" style="width: 50px"> s whether the node still answers (0 = events only)
+    </div>
+    <div class="form-row">
+        <input type="checkbox" id="node-input-allowOverride" style="display: inline-block; width: auto; vertical-align: top; margin-left: 105px;">
+        <label for="node-input-allowOverride" style="width: auto;">msg.node overrides the configured node</label>
+    </div>
+    <div class="form-row">
+        <label for="node-input-name"><i class="fa fa-tag"></i> Name</label>
+        <input type="text" id="node-input-name">
+    </div>
+</script>
+
+<script type="text/html" data-help-name="ros2-lifecycle">
+    <p>Reads and changes the state of a <b>managed (lifecycle) node</b> — drivers, Nav2 servers,
+       ros2_control and other nodes that are configured and activated from outside.</p>
+    <h3>Inputs</h3>
+    <dl class="message-properties">
+        <dt class="optional">operation <span class="property-type">string</span></dt>
+        <dd><code>get</code>, <code>transitions</code>, <code>startup</code>, <code>reset</code>,
+            <code>shutdown</code>, <code>configure</code>, <code>activate</code>, <code>deactivate</code>
+            or <code>cleanup</code> — overrides the configured operation.</dd>
+        <dt class="optional">node <span class="property-type">string</span></dt>
+        <dd>ROS node name, e.g. <code>/camera_driver</code>. Used when no node is configured, or when
+            overriding is enabled.</dd>
+    </dl>
+    <h3>Outputs</h3>
+    <ol class="node-ports">
+        <li>Result of the operation
+            <dl class="message-properties">
+                <dt>payload <span class="property-type">string | array</span></dt>
+                <dd>the state the node is in now: <code>unconfigured</code>, <code>inactive</code>,
+                    <code>active</code> or <code>finalized</code>. For <b>transitions</b>:
+                    <code>[{id, label, from, to}]</code>.</dd>
+                <dt>ros <span class="property-type">object</span></dt>
+                <dd><code>{node, operation, state: {id, label}, previous, transitions}</code> —
+                    <code>transitions</code> lists the ones that were triggered.</dd>
+            </dl>
+        </li>
+        <li>State changes (with <i>watch</i>)
+            <dl class="message-properties">
+                <dt>payload <span class="property-type">string</span></dt>
+                <dd>the new state, or <code>unavailable</code> when the node no longer answers.</dd>
+                <dt>topic <span class="property-type">string</span></dt>
+                <dd>the ROS node name.</dd>
+                <dt>ros <span class="property-type">object</span></dt>
+                <dd><code>{node, state, previous, transition, source}</code> — <code>source</code> is
+                    <code>event</code> (the node announced it) or <code>poll</code> (found by the check).</dd>
+            </dl>
+        </li>
+    </ol>
+    <h3>Details</h3>
+    <p><b>startup</b>, <b>reset</b> and <b>shutdown</b> name the state you want: the node is walked
+       there over as many transitions as it takes, and nothing happens when it is there already.
+       The single transitions fail when they are not possible in the current state, and the error
+       lists the ones that are.</p>
+    <p>With <b>watch</b>, the status shows the live state of the configured node and the second
+       output sends every change — also the ones triggered elsewhere, and <code>unavailable</code>
+       when the node crashes or is stopped. The first message after a deploy carries the state
+       found (<code>previous</code> is <code>null</code>).</p>
+    <p>Errors go to Catch nodes: a ROS node that is not running (with similar names), a node that is
+       not a lifecycle node, a transition that is not possible, and a transition the node refused —
+       with the state it ended in.</p>
+</script>

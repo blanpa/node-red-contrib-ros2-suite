@@ -10,8 +10,10 @@ const publishNode = require('../nodes/ros2-publish.js');
 const serviceNode = require('../nodes/ros2-service.js');
 const actionNode = require('../nodes/ros2-action.js');
 const browseNode = require('../nodes/ros2-browse.js');
+const lifecycleNode = require('../nodes/ros2-lifecycle.js');
+const diagnosticsNode = require('../nodes/ros2-diagnostics.js');
 
-const ALL = [connectionNode, subscribeNode, publishNode, serviceNode, actionNode, browseNode];
+const ALL = [connectionNode, subscribeNode, publishNode, serviceNode, actionNode, browseNode, lifecycleNode, diagnosticsNode];
 
 helper.init(require.resolve('node-red'));
 
@@ -86,9 +88,11 @@ describe('nodes', function () {
                 { id: 'pub', type: 'ros2-publish', connection: 'c1', topic: '/chatter', wires: [[]] },
                 { id: 'svc', type: 'ros2-service', connection: 'c1', service: '/reset', wires: [[]] },
                 { id: 'act', type: 'ros2-action', connection: 'c1', action: '/turtle1/rotate_absolute', wires: [[], [], []] },
-                { id: 'brw', type: 'ros2-browse', connection: 'c1', wires: [[]] }
+                { id: 'brw', type: 'ros2-browse', connection: 'c1', wires: [[]] },
+                { id: 'lc', type: 'ros2-lifecycle', connection: 'c1', node: '/lifecycle_talker', wires: [[]] },
+                { id: 'diag', type: 'ros2-diagnostics', connection: 'c1', wires: [[], []] }
             ]);
-            for (const id of ['c1', 'sub', 'pub', 'svc', 'act', 'brw']) assert.ok(helper.getNode(id), `${id} loaded`);
+            for (const id of ['c1', 'sub', 'pub', 'svc', 'act', 'brw', 'lc', 'diag']) assert.ok(helper.getNode(id), `${id} loaded`);
         });
 
         it('shows an error status without a connection', async function () {

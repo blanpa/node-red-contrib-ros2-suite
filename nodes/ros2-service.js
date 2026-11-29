@@ -111,10 +111,12 @@ module.exports = function (RED) {
             let seq = 0;
             let served = 0;
             let server = null;
+            let failure = null; // why the service is not provided
             let warnedOverflow = false;
 
             function showIdle() {
-                if (open.size) setStatus('busy', `${open.size} request${open.size > 1 ? 's' : ''} open`);
+                if (failure) setStatus('error', failure);
+                else if (open.size) setStatus('busy', `${open.size} request${open.size > 1 ? 's' : ''} open`);
                 else setStatus(served ? 'ok' : 'idle', served ? `served ${served} · ${configService}` : `serving ${configService}`);
             }
 
@@ -166,12 +168,19 @@ module.exports = function (RED) {
                 });
             }
 
-            try {
-                server = conn.client.advertiseService(configService, fullType(configType, 'srv'), onRequest);
-            } catch (err) {
-                setStatus('error', err.message);
-                node.error(err.message);
+            // Fails when another node of this connection provides the service already. The reason
+            // stays in the status, and every new connection is another attempt.
+            function advertise() {
+                if (server) return;
+                try {
+                    server = conn.client.advertiseService(configService, fullType(configType, 'srv'), onRequest);
+                    failure = null;
+                } catch (err) {
+                    if (failure !== err.message) node.error(err.message);
+                    failure = err.message;
+                }
             }
+            advertise();
 
             node.on('input', async (msg, send, done) => {
                 const ref = msg._ros2;
@@ -210,6 +219,7 @@ module.exports = function (RED) {
 
             const release = useConnection(node, conn, setStatus, (state) => {
                 if (state === 'connected') {
+                    advertise();
                     showIdle();
                     return;
                 }

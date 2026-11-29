@@ -40,6 +40,7 @@
             id: cfg.id, host: cfg.host, port: cfg.port, tls: cfg.tls, path: cfg.path,
             url: cfg.url, verifyTls: cfg.verifyTls !== false
         };
+        if (cfg.tlsConfig && cfg.tlsConfig !== '_ADD_') p.tlsConfig = cfg.tlsConfig;
         if (cfg.credentials && typeof cfg.credentials.token === 'string' && cfg.credentials.token) p.token = cfg.credentials.token;
         return p;
     }
@@ -236,6 +237,7 @@ RED.nodes.registerType('ros2-connection', {
         port: { value: 9090, validate: RED.validators.number(true) },
         tls: { value: false },
         verifyTls: { value: true },
+        tlsConfig: { value: '', type: 'tls-config', required: false },
         path: { value: '' },
         url: {
             value: '',
@@ -255,6 +257,14 @@ RED.nodes.registerType('ros2-connection', {
     },
     oneditprepare: function () {
         var node = this;
+        // a TLS configuration brings its own "verify server certificate" setting
+        var $tlsConfig = $('#node-config-input-tlsConfig');
+        var toggleVerify = function () {
+            var v = $tlsConfig.val();
+            $('#ros2-connection-verify-row').toggle(!v || v === '_ADD_');
+        };
+        $tlsConfig.on('change', toggleVerify);
+        toggleVerify();
         var $state = $('#ros2-connection-state');
         $.getJSON('ros2-suite/' + encodeURIComponent(node.id) + '/state').done(function (s) {
             var text = s.state + ' — ' + s.url;
@@ -285,9 +295,13 @@ RED.nodes.registerType('ros2-connection', {
         <input type="checkbox" id="node-config-input-tls" style="display: inline-block; width: auto; vertical-align: top; margin-left: 10px;">
         <label for="node-config-input-tls" style="width: auto;">TLS (wss://)</label>
     </div>
-    <div class="form-row">
+    <div class="form-row" id="ros2-connection-verify-row">
         <input type="checkbox" id="node-config-input-verifyTls" style="display: inline-block; width: auto; vertical-align: top; margin-left: 105px;">
         <label for="node-config-input-verifyTls" style="width: auto;">verify the server certificate (untick for self-signed)</label>
+    </div>
+    <div class="form-row">
+        <label for="node-config-input-tlsConfig"><i class="fa fa-lock"></i> TLS config</label>
+        <input type="text" id="node-config-input-tlsConfig">
     </div>
     <div class="form-row">
         <label for="node-config-input-url"><i class="fa fa-link"></i> URL</label>
@@ -322,6 +336,10 @@ RED.nodes.registerType('ros2-connection', {
         <dt>Path, TLS</dt>
         <dd>for rosbridge behind a reverse proxy, or rosbridge's own TLS (<code>ssl:=true</code>): URL path and
             <code>wss://</code>. Untick <i>verify the server certificate</i> for self-signed certificates.</dd>
+        <dt>TLS config <span class="property-type">tls-config</span></dt>
+        <dd>optional, for <code>wss://</code>: Node-RED's TLS configuration with your own <b>CA certificate</b>
+            (a company PKI) and, for mutual TLS, a <b>client certificate and key</b>. When one is selected,
+            its <i>verify server certificate</i> setting applies and the tick box above is hidden.</dd>
         <dt>URL <span class="property-type">string</span></dt>
         <dd>full WebSocket URL; overrides host, port, path and TLS when set.</dd>
         <dt>Token <span class="property-type">credential</span></dt>
