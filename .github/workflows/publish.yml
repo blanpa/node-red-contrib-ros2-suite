@@ -1,10 +1,10 @@
-name: release
+name: publish
 
 # Publishes to npm when a version tag is pushed:
 #   npm version minor && git push --follow-tags
 # Authentication is npm trusted publishing (OIDC): no token is stored here.
 # On npmjs.com the package lists this repository and this workflow file
-# (release.yml) as its trusted publisher.
+# (publish.yml) as its trusted publisher; the name has to match exactly.
 
 on:
   push:
