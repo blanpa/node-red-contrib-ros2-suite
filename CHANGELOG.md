@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 ### Added
 - **TLS configuration** on the connection: Node-RED's own TLS config node supplies a CA
